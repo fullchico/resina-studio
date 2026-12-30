@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { app, type Project, type Screen } from "./api";
 
 const day = (s: number) => new Date(s * 1000).toLocaleDateString("pt-BR", { day: "numeric", month: "short" });
@@ -8,11 +8,22 @@ export default function Projects({ session, onOpen }: { session: Screen | null; 
   const [error, setError] = useState("");
   // A sessão muda a cada comando do Claude; a lista acompanha.
   useEffect(() => { app.projects().then(setList, (e) => setError(String(e))); }, [session]);
+  const [name, setName] = useState("");
+  const create = (e: FormEvent) => {
+    e.preventDefault();
+    setError("");
+    app.create(name).then(() => { setName(""); onOpen(); }, (e) => setError(String(e)));
+  };
   const open = (name: string) => app.open(name).then(onOpen, (e) => setError(String(e)));
   return (
     <section className="projects">
+      <form onSubmit={create}>
+        <label htmlFor="novo">Novo projeto</label>
+        <input id="novo" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nome da pasta" maxLength={80} spellCheck={false} />
+        <button className="main" disabled={!name.trim()}>Criar</button>
+      </form>
       {error && <p className="warn" role="alert">{error}</p>}
-      {list?.length === 0 && <p>Nenhum projeto ainda. Arraste um STL para o terminal e peça ao Claude para abrir.</p>}
+      {list?.length === 0 && <p>Nenhum projeto ainda.</p>}
       <div className="cards">
         {list?.map((p) => (
           <article key={p.name} className={p.current ? "on" : ""}>

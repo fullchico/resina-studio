@@ -9,7 +9,8 @@ Prepara modelos STL para impressão em resina na ELEGOO Mars 2 Pro. O Claude Cod
 - Fatia em CTB v3 ou v2 e converte CTB v4/v5 que a impressora recusa.
 - Mostra corte, furos numerados, estrutura interna e a impressão camada por camada.
 - Gera uma página HTML por projeto, que abre sem o app.
-- Guarda cada projeto numa pasta em `modelos/`, e a aba Projetos troca entre eles.
+- Guarda cada projeto numa pasta em `modelos/`, e a aba Projetos cria e troca entre eles.
+- Tem zoom, giroscópio com X, Y e Z, régua em mm, e marca um ponto da peça para você mandar ao Claude.
 - Grava o CTB onde você escolher, pelo botão Imprimir.
 
 Não cria suportes: use o STL que já vem com eles.

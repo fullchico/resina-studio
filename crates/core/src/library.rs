@@ -1,8 +1,11 @@
-//! Biblioteca: uma pasta por projeto, com os STL, os CTB e a página. O que é da ferramenta fica em `.resina`.
+//! Biblioteca: uma pasta por projeto. `stl` guarda os modelos, `impressao` os CTB, e a página fica na raiz.
+//! O que é da ferramenta fica em `.resina`.
 use crate::{session::{self, Session}, Result};
 use std::{path::{Path, PathBuf}, time::UNIX_EPOCH};
 
 const INNER: &str = ".resina";
+pub const MODELS: &str = "stl";
+pub const PRINTS: &str = "impressao";
 
 pub fn data_dir() -> PathBuf { PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()).join(".resina-studio") }
 /// Pasta do projeto a que uma sessão pertence.
@@ -37,7 +40,7 @@ impl Library {
     pub fn create(&self, name: &str) -> Result<PathBuf> {
         let d = self.dir(name)?;
         if d.exists() { return Err(format!("O projeto {name} já existe. Use abrir_projeto.")); }
-        std::fs::create_dir_all(d.join(INNER)).map_err(|e| format!("Não consegui criar {}: {e}", d.display()))?;
+        for sub in [INNER, MODELS, PRINTS] { std::fs::create_dir_all(d.join(sub)).map_err(|e| format!("Não consegui criar {}: {e}", d.display()))?; }
         self.point(&d)
     }
     pub fn create_unique(&self, stem: &str) -> Result<PathBuf> {
@@ -58,7 +61,7 @@ impl Library {
             let (path, name) = (e.path(), e.file_name().into_string().ok()?);
             if !path.is_dir() || name.starts_with('.') { return None; }
             let s = path.join(INNER).join("sessao.json");
-            let mut files: Vec<String> = std::fs::read_dir(&path).into_iter().flatten().flatten().filter(|f| f.path().is_file()).filter_map(|f| f.file_name().into_string().ok()).filter(|f| !f.starts_with('.')).collect();
+            let mut files: Vec<String> = [path.clone(), path.join(MODELS), path.join(PRINTS)].iter().flat_map(std::fs::read_dir).flatten().flatten().filter(|f| f.path().is_file()).filter_map(|f| f.file_name().into_string().ok()).filter(|f| !f.starts_with('.')).collect();
             files.sort();
             let time = std::fs::metadata(&s).or_else(|_| std::fs::metadata(&path)).ok().and_then(|m| m.modified().ok());
             let cover = Some(path.join(INNER).join("capa.png")).filter(|p| p.is_file());
@@ -73,6 +76,8 @@ impl Library {
 /// Copia o STL para a pasta do projeto. O original fica onde está e nada é sobrescrito.
 pub fn bring(p: &Path, dir: &Path) -> Result<PathBuf> {
     if let Ok(r) = p.strip_prefix(dir.canonicalize().map_err(|e| e.to_string())?) { return Ok(dir.join(r)); }
+    let dir = dir.join(MODELS);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stem = p.file_stem().unwrap_or_default().to_string_lossy();
     for n in 1.. {
         let to = dir.join(if n == 1 { format!("{stem}.stl") } else { format!("{stem}_{n}.stl") });

@@ -129,7 +129,7 @@ type Param = (&'static str, &'static str, bool, &'static str);
 pub const TOOLS: &[(&str, &str, &[Param])] = &[
     ("estado", "Mostra modelos na mesa, posições, escavação e ajustes de impressão.", &[]),
     ("projetos", "Lista os projetos e marca o que está aberto.", &[]),
-    ("criar_projeto", "Cria uma pasta de projeto em modelos/ e passa a trabalhar nela.", &[("nome", "string", true, "Nome da pasta")]),
+    ("criar_projeto", "Cria uma pasta em modelos/, com as subpastas stl e impressao, e passa a trabalhar nela.", &[("nome", "string", true, "Nome da pasta")]),
     ("abrir_projeto", "Troca o projeto aberto, também na tela do usuário.", &[("nome", "string", true, "Nome da pasta")]),
     ("abrir_modelo", "Copia um STL para a pasta do projeto, abre e organiza a mesa. Prefira STL já com suportes: esta ferramenta não cria suportes. Avisa se a malha está aberta.", &[("caminho", "string", true, "Caminho do .stl. Sem projeto aberto, cria um com o nome do arquivo")]),
     ("remover_modelo", "Tira um modelo da mesa. Não apaga o arquivo.", &[("id", "integer", true, "Id do modelo")]),
@@ -142,7 +142,7 @@ pub const TOOLS: &[(&str, &str, &[Param])] = &[
     ("mostrar", "Muda a vista no visualizador do usuário e devolve a mesma imagem. Laranja é resina cortada; creme é a cavidade.", &[("azimute", "number", false, "Graus em volta da peça, padrão -51"), ("elevacao", "number", false, "Graus acima da mesa; negativo olha por baixo. Padrão 24"), ("corte", "number", false, "Esconde tudo com X acima deste valor em mm. Sem ele, não corta"), ("altura", "number", false, "Esconde tudo acima desta altura em mm"), ("suportes", "boolean", false, "Mostrar suportes, padrão true")]),
     ("ver_camada", "Devolve a imagem de uma camada, como a impressora vai expor.", &[("camada", "integer", true, "Número da camada, a partir de 1")]),
     ("pagina", "Gera um HTML único da mesa atual, que abre em qualquer navegador: 3D, corte, furos, estrutura e simulação da impressão.", &[("caminho", "string", false, "Destino .html. Padrão: <projeto>.html na pasta do projeto"), ("sobrescrever", "boolean", false, "Necessário se o caminho informado já existe")]),
-    ("fatiar", "Fatia a mesa e grava o CTB para a ELEGOO Mars 2 Pro, conferindo o arquivo gravado.", &[("caminho", "string", true, "Destino .ctb"), ("id", "integer", false, "Só este modelo. Sem ele, fatia a mesa inteira"), ("versao", "integer", false, "3 (padrão) ou 2, para firmware antigo"), ("sobrescrever", "boolean", false, "Necessário se o arquivo já existe")]),
+    ("fatiar", "Fatia a mesa e grava o CTB para a ELEGOO Mars 2 Pro, conferindo o arquivo gravado.", &[("caminho", "string", false, "Destino .ctb. Padrão: impressao/<nome>.ctb no projeto"), ("id", "integer", false, "Só este modelo. Sem ele, fatia a mesa inteira"), ("versao", "integer", false, "3 (padrão) ou 2, para firmware antigo"), ("sobrescrever", "boolean", false, "Necessário se o arquivo já existe")]),
     ("converter_ctb", "Regrava um CTB v4/v5 em v3 ou v2 sem mudar as camadas, para impressoras que recusam o formato novo.", &[("entrada", "string", true, "CTB original"), ("saida", "string", true, "Destino .ctb"), ("versao", "integer", false, "3 (padrão) ou 2"), ("sobrescrever", "boolean", false, "Necessário se o destino já existe")]),
     ("conferir_ctb", "Decodifica todas as camadas de um CTB e mostra versão, tempos e volume.", &[("caminho", "string", true, "Arquivo .ctb")]),
 ];
@@ -286,8 +286,19 @@ impl Engine {
                 format!("Página gravada em {} ({:.1} MB). Ela contém o modelo 3D: só publique com permissão do autor.", p.display(), d.len() as f32 / 1e6).into()
             }
             "fatiar" => {
-                let p = a.target("caminho", "ctb")?;
-                if let Some(id) = a.int("id")? { s.model(id)?; s.models.retain(|m| m.id == id); }
+                let id = a.int("id")?;
+                let args = match (&folder, args.get("caminho")) {
+                    (Some(d), None | Some(Value::Null)) => {
+                        let name = match id { Some(id) => s.model(id)?.name.clone(), None => d.file_name().unwrap_or_default().to_string_lossy().into_owned() };
+                        let mut v = args.clone();
+                        v["caminho"] = d.join(library::PRINTS).join(format!("{name}.ctb")).to_string_lossy().into();
+                        std::fs::create_dir_all(d.join(library::PRINTS)).map_err(|e| e.to_string())?;
+                        v
+                    }
+                    _ => args.clone(),
+                };
+                let p = Args(&args).target("caminho", "ctb")?;
+                if let Some(id) = id { s.model(id)?; s.models.retain(|m| m.id == id); }
                 changed = false;
                 let r = self.ready(&s)?;
                 let it: Vec<Item> = r.iter().map(Ready::item).collect();
@@ -415,6 +426,9 @@ mod tests {
         std::fs::rename(dir.join("modelos/peça"), dir.join("modelos/Renomeado")).unwrap();
         call("abrir_projeto", json!({ "nome": "Renomeado" })).unwrap();
         assert!(call("ver_camada", json!({ "camada": 1 })).is_ok());
+        call("fatiar", json!({ "id": 1 })).unwrap();
+        assert!(dir.join("modelos/Renomeado/stl/peça.stl").is_file() && dir.join("modelos/Renomeado/impressao/peça.ctb").is_file());
+        assert!(call("fatiar", json!({ "id": 1 })).is_err(), "não sobrescreve");
         let l = lib().list();
         assert_eq!(l.len(), 2);
         assert!(l.iter().any(|p| p.name == "Renomeado" && p.current && p.models == ["peça"] && p.cover.is_some()));

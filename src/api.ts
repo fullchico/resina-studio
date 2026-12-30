@@ -19,6 +19,8 @@ export type Loaded = Model & { mesh: Float32Array; cavity?: Float32Array };
 
 export type Screen = Omit<Session, "models"> & { models: Loaded[] };
 
+export type Point = { x: number; y: number; z: number; name: string };
+
 export const PLATE = { x: 82.62, y: 130.56 };
 
 const meshes = new Map<string, Promise<Float32Array>>();
@@ -89,6 +91,7 @@ export async function drawLayer(ctx: CanvasRenderingContext2D, n: number) {
 export const app = {
   projects: () => invoke<Project[]>("projects"),
   open: (name: string) => invoke("open_project", { name }),
+  create: (name: string) => invoke("create_project", { name }),
   revealProject: (project: string) => invoke("reveal", { project }),
   revealFile: (file: string) => invoke("reveal", { file }),
   print: (path: string, id: number | null, version: number) => invoke<string>("export_ctb", { path, id, version }),

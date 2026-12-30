@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { drawLayer, load, page, PLATE, type Loaded, type Screen } from "./api";
+import { drawLayer, load, page, PLATE, term, type Loaded, type Point, type Screen } from "./api";
 import Print from "./Print";
 import Projects from "./Projects";
 import Terminal from "./Terminal";
@@ -78,6 +78,8 @@ export default function App() {
   const [printing, setPrinting] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [tab, setTab] = useState<"modelo" | "projetos">("modelo");
+  const [rulers, setRulers] = useState(true);
+  const [point, setPoint] = useState<Point | null>(null);
   const [printer, setPrinter] = useState(false);
   const seen = useRef("");
 
@@ -101,6 +103,7 @@ export default function App() {
           setPlaying(false);
           setAim((a) => ({ n: a.n + 1, azimuth: s.view.azimuth, elevation: s.view.elevation }));
         }
+        if (seen.current.split("|")[0] !== mark.split("|")[0]) setPoint(null);
         seen.current = mark;
       } catch (e) {
         if (mine === turn) setError(String(e));
@@ -163,13 +166,20 @@ export default function App() {
         {tab === "projetos" && <Projects session={session} onOpen={() => setTab("modelo")} />}
         {printer && session && <Print session={session} onClose={() => setPrinter(false)} />}
         <div className="stagebox">
-        <Viewer models={models} cut={cut} height={top} supports={supports} xray={xray} resin={printing && top < tallest ? top : null} ghost={printing && top < tallest} aim={aim} />
+        <Viewer models={models} cut={cut} height={top} supports={supports} xray={xray} resin={printing && top < tallest ? top : null} ghost={printing && top < tallest} rulers={rulers} point={point} onPick={setPoint} aim={aim} />
         {error && <p className="error" role="alert">{error}</p>}
-        {!models.length && !error && <div className="empty"><h1>Peça um modelo ao Claude</h1><p>Arraste um STL para o terminal e diga o que quer fazer. O resultado aparece aqui.</p></div>}
+        {!models.length && !error && <div className="empty"><h1>{session?.project ? `${session.project} está vazio` : "Peça um modelo ao Claude"}</h1><p>Arraste um STL para o terminal e diga o que quer fazer. O resultado aparece aqui.</p></div>}
         {session && models.length > 0 && (
           <>
             <ul>{models.map((m) => <Facts key={m.id} m={m} lh={session.settings.layer} />)}</ul>
             <Layer session={session} layer={layer} />
+            {point && (
+              <div className="point" role="status">
+                <b>X {num(point.x)}</b><b>Y {num(point.y)}</b><b>Z {num(point.z)} mm</b>
+                {!page && <button onClick={() => term.write(`(ponto na mesa: x=${point.x.toFixed(1)} y=${point.y.toFixed(1)} z=${point.z.toFixed(1)} mm, em ${point.name.replace(/\p{Cc}/gu, "")}) `)}>Pôr no terminal</button>}
+                <button onClick={() => setPoint(null)} aria-label="Limpar ponto">×</button>
+              </div>
+            )}
             <div className="bar">
               <div className="views">
                 <button onClick={() => look({})}>Inteiro</button>
@@ -179,6 +189,7 @@ export default function App() {
                 <button onClick={print}>Impressão</button>
                 {printing && top < tallest && <button onClick={() => setPlaying((p) => !p)}>{playing ? "Pausar" : "Continuar"}</button>}
                 <label><input type="checkbox" checked={supports} onChange={(e) => setSupports(e.target.checked)} />Suportes</label>
+                <label><input type="checkbox" checked={rulers} onChange={(e) => setRulers(e.target.checked)} />Medidas</label>
               </div>
               <p className="stage">Camada {layer + 1} de {layers}, {clock(spent(layer + 1))} de {clock(spent(layers))}{printing && <b>{stage(session, layer + 1, layers)}</b>}</p>
               <label>Corte<input type="range" min={-PLATE.x / 2} max={PLATE.x / 2} step={0.1} value={Math.min(cut, PLATE.x / 2)} onChange={(e) => setCut(+e.target.value >= PLATE.x / 2 - 0.1 ? OFF : +e.target.value)} /></label>

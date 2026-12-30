@@ -1,12 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type PointerEvent as ReactPointer } from "react";
 import * as THREE from "three";
 import { TrackballControls } from "three/addons/controls/TrackballControls.js";
-import { PLATE, type Loaded, type V3, type View } from "./api";
+import { PLATE, type Loaded, type Point, type V3, type View } from "./api";
 
 /** `hang`: de cabeça para baixo, como a peça fica na impressora. */
 export type Aim = { n: number; azimuth: number; elevation: number; hang?: boolean };
-type Props = { models: Loaded[]; cut: number; height: number; supports: boolean; xray: boolean; resin: number | null; ghost: boolean; aim: Aim };
-type Scene = { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: TrackballControls; group: THREE.Group; draw: () => void; side: THREE.Plane; top: THREE.Plane; resin: THREE.Mesh };
+type Props = { models: Loaded[]; cut: number; height: number; supports: boolean; xray: boolean; resin: number | null; ghost: boolean; rulers: boolean; point: Point | null; onPick: (p: Point | null) => void; aim: Aim };
+type Scene = { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: TrackballControls; group: THREE.Group; draw: () => void; side: THREE.Plane; top: THREE.Plane; resin: THREE.Mesh; rulers: THREE.Group; pin: THREE.Mesh };
+
+const AXES = [["X", "#ff6b6b", 1, 0, 0], ["Y", "#6fd36f", 0, 1, 0], ["Z", "#6aa8ff", 0, 0, 1]] as const;
 
 const geometry = new WeakMap<Float32Array, THREE.BufferGeometry>();
 function geo(a: Float32Array) {
@@ -17,6 +19,38 @@ function geo(a: Float32Array) {
     g.computeBoundingSphere();
     geometry.set(a, g);
   }
+  return g;
+}
+
+/** Texto sempre de frente para a câmera. */
+function label(text: string, color: string, height: number, x: number, y: number, z: number) {
+  const c = document.createElement("canvas"), g = c.getContext("2d")!, font = "600 44px sans-serif";
+  g.font = font;
+  c.width = Math.ceil(g.measureText(text).width) + 8;
+  c.height = 56;
+  g.font = font;
+  g.fillStyle = color;
+  g.textBaseline = "middle";
+  g.fillText(text, 4, 30);
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, depthWrite: false }));
+  s.scale.set((height * c.width) / c.height, height, 1);
+  s.position.set(x, y, z);
+  return s;
+}
+
+/** Eixos no canto da mesa e régua em mm. O zero de X e Y é o centro, como na CLI. */
+function rulerSet() {
+  const g = new THREE.Group(), x0 = -PLATE.x / 2, y0 = -PLATE.y / 2, top = 100;
+  const line = (color: string, pts: number[]) => g.add(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)), new THREE.LineBasicMaterial({ color })));
+  const [x, y, z] = AXES.map((a) => a[1]);
+  const px = [x0, y0, 0, -x0 + 6, y0, 0], py = [x0, y0, 0, x0, -y0 + 6, 0], pz = [x0, y0, 0, x0, y0, top + 6];
+  for (let v = -40; v <= 40; v += 20) { px.push(v, y0, 0, v, y0 - 2, 0); g.add(label(String(v), x, 3.6, v, y0 - 5, 0)); }
+  for (let v = -60; v <= 60; v += 20) { py.push(x0, v, 0, x0 - 2, v, 0); g.add(label(String(v), y, 3.6, x0 - 6, v, 0)); }
+  for (let v = 20; v <= top; v += 20) { pz.push(x0, y0, v, x0 - 2, y0, v); g.add(label(String(v), z, 3.6, x0 - 6, y0, v)); }
+  line(x, px); line(y, py); line(z, pz);
+  g.add(label("X", x, 6, -x0 + 10, y0, 0), label("Y", y, 6, x0, -y0 + 10, 0), label("Z", z, 6, x0, y0, top + 11));
   return g;
 }
 
@@ -44,9 +78,56 @@ function badge(text: string, at: THREE.Vector3, z: number) {
   return s;
 }
 
-export default function Viewer({ models, cut, height, supports, xray, resin, ghost, aim }: Props) {
+export default function Viewer({ models, cut, height, supports, xray, resin, ghost, rulers, point, onPick, aim }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const ref = useRef<Scene | null>(null);
+  const gizmo = useRef<SVGSVGElement>(null);
+  const pick = useRef(onPick);
+  pick.current = onPick;
+
+  const zoom = (k: number) => {
+    const { camera, controls } = ref.current!;
+    const d = camera.position.clone().sub(controls.target);
+    camera.position.copy(controls.target).add(d.setLength(THREE.MathUtils.clamp(d.length() * k, controls.minDistance, controls.maxDistance)));
+    controls.update();
+    ref.current!.draw();
+  };
+  const look = (azimuth: number, elevation: number, hang = false, frame = true) => {
+    const s = ref.current!;
+    const a = THREE.MathUtils.degToRad(azimuth), e = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(elevation, -89.5, 89.5));
+    let far = s.camera.position.distanceTo(s.controls.target);
+    if (frame) {
+      const box = new THREE.Box3();
+      for (const g of s.group.children) for (const c of g.children) if (c.userData.pick) box.expandByObject(c);
+      if (box.isEmpty()) return;
+      const ball = box.getBoundingSphere(new THREE.Sphere());
+      const half = THREE.MathUtils.degToRad(s.camera.fov / 2);
+      far = ball.radius / Math.sin(Math.min(half, Math.atan(Math.tan(half) * s.camera.aspect)));
+      s.controls.target.copy(ball.center);
+    }
+    s.camera.position.copy(s.controls.target).add(new THREE.Vector3(Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), (hang ? -1 : 1) * Math.sin(e)).multiplyScalar(far));
+    s.camera.up.set(0, 0, hang ? -1 : 1);
+    s.controls.update();
+    s.draw();
+  };
+  const drag = useRef<{ x: number; y: number; moved: boolean; axis: string | undefined } | null>(null);
+  const axisView = (axis: string) => {
+    const [k, sign] = axis.split(",").map(Number);
+    if (k === 2) look(-90, 90 * sign, false, false); else look((k === 0 ? 0 : 90) + (sign < 0 ? 180 : 0), 0, false, false);
+  };
+  const spin = (e: ReactPointer<SVGSVGElement>) => {
+    const d = drag.current, s = ref.current!;
+    if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    Object.assign(d, { x: e.clientX, y: e.clientY, moved: true });
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(s.camera.quaternion), up = new THREE.Vector3(0, 1, 0).applyQuaternion(s.camera.quaternion);
+    const q = new THREE.Quaternion().setFromAxisAngle(up, -dx * 0.02).multiply(new THREE.Quaternion().setFromAxisAngle(right, -dy * 0.02));
+    s.camera.position.sub(s.controls.target).applyQuaternion(q).add(s.controls.target);
+    s.camera.up.copy(up.applyQuaternion(q));
+    s.controls.update();
+    s.draw();
+  };
 
   useEffect(() => {
     const el = host.current!;
@@ -72,15 +153,33 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
     grid.position.z = -0.04;
     const resin = new THREE.Mesh(new THREE.PlaneGeometry(PLATE.x, PLATE.y), new THREE.MeshBasicMaterial({ color: "#e2783a", transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }));
     const group = new THREE.Group();
-    scene.add(plate, grid, group, resin);
+    const rulers = rulerSet();
+    const pin = new THREE.Mesh(new THREE.SphereGeometry(0.7, 20, 14), new THREE.MeshBasicMaterial({ color: "#ffe14d", depthTest: false, transparent: true }));
+    pin.renderOrder = 4;
+    scene.add(plate, grid, group, resin, rulers, pin);
     const controls = new TrackballControls(camera, renderer.domElement);
     controls.rotateSpeed = 3;
     controls.staticMoving = true;
     controls.target.set(0, 0, 28);
     controls.minDistance = 40;
     controls.maxDistance = 700;
+    const turnGizmo = () => {
+      const inv = camera.quaternion.clone().invert(), svg = gizmo.current;
+      if (!svg) return;
+      const ends = [...svg.querySelectorAll<SVGGElement>("[data-axis]")].map((g) => {
+        const [k, sign] = g.dataset.axis!.split(",").map(Number);
+        const v = new THREE.Vector3().setComponent(k, sign).applyQuaternion(inv).multiplyScalar(36);
+        g.querySelector("line")?.setAttribute("x1", String(-v.x));
+        g.querySelector("line")?.setAttribute("y1", String(v.y));
+        g.setAttribute("transform", `translate(${v.x} ${-v.y})`);
+        return { g, z: v.z };
+      });
+      // Quem está na frente é desenhado por último.
+      const order = ends.sort((a, b) => a.z - b.z).map((e) => e.g);
+      if (order.some((g, i) => svg.children[i + 1] !== g)) svg.append(...order);
+    };
     let queued = false;
-    const draw = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; renderer.render(scene, camera); }); } };
+    const draw = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; renderer.render(scene, camera); turnGizmo(); }); } };
     controls.addEventListener("change", draw);
     let alive = true;
     (function tick() { if (alive) { controls.update(); requestAnimationFrame(tick); } })();
@@ -92,7 +191,26 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
       draw();
     });
     size.observe(el);
-    ref.current = { resin, renderer, scene, camera, controls, group, draw, side: new THREE.Plane(new THREE.Vector3(-1, 0, 0), 1e3), top: new THREE.Plane(new THREE.Vector3(0, 0, -1), 1e3) };
+    // Clique sem arrastar marca um ponto da peça.
+    let down = [0, 0];
+    const press = (e: PointerEvent) => { down = [e.clientX, e.clientY]; };
+    const release = (e: PointerEvent) => {
+      if (e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+      const r = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), camera);
+      const { side, top } = ref.current!;
+      const hit = ray.intersectObjects(group.children.flatMap((g) => g.children.filter((c) => c.userData.pick))).find(({ point: p }) => p.x <= side.constant && p.z <= top.constant);
+      pick.current(hit ? { x: hit.point.x, y: hit.point.y, z: hit.point.z, name: hit.object.userData.pick } : null);
+    };
+    renderer.domElement.addEventListener("pointerdown", press);
+    renderer.domElement.addEventListener("pointerup", release);
+    // Pinça do trackpad no Safari/WebKit; no Chrome ela já chega como rolagem.
+    let pinch = 1;
+    const start = (e: Event) => { e.preventDefault(); pinch = 1; };
+    const change = (e: Event) => { e.preventDefault(); const k = (e as Event & { scale: number }).scale; zoom(pinch / k); pinch = k; };
+    el.addEventListener("gesturestart", start);
+    el.addEventListener("gesturechange", change);
+    ref.current = { rulers, pin, resin, renderer, scene, camera, controls, group, draw, side: new THREE.Plane(new THREE.Vector3(-1, 0, 0), 1e3), top: new THREE.Plane(new THREE.Vector3(0, 0, -1), 1e3) };
     return () => { alive = false; size.disconnect(); controls.dispose(); renderer.dispose(); renderer.domElement.remove(); };
   }, []);
 
@@ -139,6 +257,7 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
       }
       g.rotation.z = (m.angle * Math.PI) / 180;
       g.position.set(m.x, m.y, 0);
+      for (const c of g.children) if (c instanceof THREE.Mesh && (c.geometry === geo(m.mesh) || (m.cavity && c.geometry === geo(m.cavity)))) c.userData.pick = m.name;
       s.group.add(g);
     }
     s.draw();
@@ -156,22 +275,41 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
   }, [cut, height, resin, models, supports, xray, ghost]);
 
   const framed = models.map((m) => `${m.id}${m.path}`).join();
+  useEffect(() => look(aim.azimuth, aim.elevation, aim.hang), [aim, framed]);
+
   useEffect(() => {
     const s = ref.current!;
-    const box = new THREE.Box3().setFromObject(s.group);
-    if (box.isEmpty()) return;
-    const ball = box.getBoundingSphere(new THREE.Sphere());
-    const a = THREE.MathUtils.degToRad(aim.azimuth), e = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(aim.elevation, -89.5, 89.5));
-    const half = THREE.MathUtils.degToRad(s.camera.fov / 2);
-    const far = ball.radius / Math.sin(Math.min(half, Math.atan(Math.tan(half) * s.camera.aspect)));
-    s.controls.target.copy(ball.center);
-    s.camera.position.copy(ball.center).add(new THREE.Vector3(Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), (aim.hang ? -1 : 1) * Math.sin(e)).multiplyScalar(far));
-    s.camera.up.set(0, 0, aim.hang ? -1 : 1);
-    s.controls.update();
+    s.rulers.visible = rulers;
+    s.pin.visible = !!point;
+    if (point) s.pin.position.set(point.x, point.y, point.z);
     s.draw();
-  }, [aim, framed]);
+  }, [rulers, point]);
 
-  return <div className="viewer" ref={host} />;
+  return (
+    <>
+      <div className="viewer" ref={host} />
+      <div className="compass">
+        <svg ref={gizmo} viewBox="-52 -52 104 104" aria-label="Giroscópio: arraste para girar, clique num eixo para alinhar"
+          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, moved: false, axis: (e.target as Element).closest<SVGGElement>("[data-axis]")?.dataset.axis }; }}
+          onPointerMove={spin}
+          onPointerUp={() => { const d = drag.current; drag.current = null; if (d && !d.moved && d.axis) axisView(d.axis); }}
+          onPointerCancel={() => { drag.current = null; }}>
+          <circle r="50" fill="#171a1dcc" stroke="#4b5358" />
+          {AXES.flatMap(([n, color], k) => [1, -1].map((sign) => (
+            <g key={n + sign} data-axis={`${k},${sign}`} role="button" tabIndex={0} aria-label={`Vista ${sign < 0 ? "menos " : ""}${n}`} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && axisView(`${k},${sign}`)}>
+              {sign > 0 && <line x2="0" y2="0" stroke={color} strokeWidth="3" />}
+              <circle r={sign > 0 ? 10 : 7} fill={sign > 0 ? color : "#171a1d"} stroke={color} strokeWidth="1.5" />
+              {sign > 0 && <text textAnchor="middle" dy="4.5" fontSize="13" fontWeight="700" fill="#14171a">{n}</text>}
+            </g>
+          )))}
+        </svg>
+        <div>
+          <button onClick={() => zoom(0.8)} aria-label="Aproximar">+</button>
+          <button onClick={() => zoom(1.25)} aria-label="Afastar">−</button>
+        </div>
+      </div>
+    </>
+  );
 }
 
 export const HOME: Pick<View, "azimuth" | "elevation"> = { azimuth: -51, elevation: 24 };

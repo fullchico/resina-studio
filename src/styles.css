@@ -19,7 +19,7 @@ li span.warn, .error { color: var(--bad); }
 .views { grid-column: span 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .bar label { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .bar input { accent-color: var(--resin); } .bar input[type=range] { flex: 1; min-width: 0; }
-.views label { margin-left: auto; }
+.views label:first-of-type { margin-left: auto; }
 button { font: inherit; color: inherit; padding: 5px 12px; border: 1px solid #4b5358; border-radius: 6px; background: #2b3035; cursor: pointer; }
 button:hover { border-color: var(--soft); }
 :focus-visible { outline: 2px solid var(--resin); outline-offset: 2px; }
@@ -55,3 +55,11 @@ fieldset label { display: flex; gap: 8px; align-items: center; } fieldset input 
 .done b { display: block; } .done { user-select: text; -webkit-user-select: text; }
 .row { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 article footer button { white-space: nowrap; }
+.projects form { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; }
+.projects input { flex: 1; min-width: 0; max-width: 320px; font: inherit; color: var(--ink); background: #1c2023; border: 1px solid #4b5358; border-radius: 6px; padding: 5px 10px; user-select: text; -webkit-user-select: text; }
+.compass { position: absolute; right: 14px; top: 222px; width: 120px; display: grid; justify-items: center; gap: 8px; }
+.compass svg { width: 108px; cursor: grab; touch-action: none; overflow: visible; }
+.compass g { cursor: pointer; }
+.compass div { display: flex; gap: 6px; } .compass div button { width: 38px; font-size: 17px; line-height: 1.2; }
+.point { position: absolute; left: 14px; bottom: 164px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 7px 12px; border-radius: 8px; background: #171a1de6; font-variant-numeric: tabular-nums; }
+.point b:nth-of-type(1) { color: #ff6b6b; } .point b:nth-of-type(2) { color: #6fd36f; } .point b:nth-of-type(3) { color: #6aa8ff; }

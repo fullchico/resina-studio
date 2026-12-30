@@ -7,7 +7,7 @@ description: Fatia a mesa em CTB para a ELEGOO Mars 2 Pro, converte versões e r
 
 1. Pergunte qual é a resina e use a exposição da embalagem: `resina ajustar_impressao exposicao=2.5 exposicao_base=35`. Os valores iniciais são genéricos.
 2. Olhe algumas camadas com `resina ver_camada camada=300`, incluindo uma da base e uma no meio da parte mais fina.
-3. `resina fatiar caminho="/x/peca.ctb"`. O comando relê e confere o que gravou. Com `id=1`, grava só aquele modelo. O usuário pode fazer este passo sozinho pelo botão Imprimir.
+3. `resina fatiar`. Sem `caminho`, grava em `impressao/` no projeto; para o pendrive, `caminho="/Volumes/NOME/peca.ctb"`. O comando relê e confere o que gravou. Com `id=1`, grava só aquele modelo. O usuário pode fazer este passo sozinho pelo botão Imprimir.
 4. No pendrive, grave na raiz, com nome curto e sem acento. Ejete antes de tirar: `diskutil eject "/Volumes/NOME"`.
 
 ## A impressora recusou o arquivo

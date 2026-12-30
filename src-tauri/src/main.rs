@@ -39,6 +39,8 @@ async fn projects() -> Result<Vec<serde_json::Value>> {
 }
 #[tauri::command]
 fn open_project(name: String) -> Result<()> { Library::default().open(&name).map(|_| ()) }
+#[tauri::command]
+fn create_project(name: String) -> Result<()> { Library::default().create(name.trim()).map(|_| ()) }
 /// Mostra a pasta do projeto, ou o arquivo dado, no gerenciador de arquivos.
 #[tauri::command]
 fn reveal(project: Option<String>, file: Option<String>) -> Result<()> {
@@ -146,7 +148,7 @@ fn main() {
         .manage(Shared::default())
         .manage(Pty::default())
         .setup(|app| { watch(app.handle().clone()); Ok(()) })
-        .invoke_handler(tauri::generate_handler![current_session, projects, open_project, reveal, export_ctb, model_mesh, hollow_mesh, layer_preview, term_open, term_write, term_resize])
+        .invoke_handler(tauri::generate_handler![current_session, projects, open_project, create_project, reveal, export_ctb, model_mesh, hollow_mesh, layer_preview, term_open, term_write, term_resize])
         .build(tauri::generate_context!())
         .expect("falha ao abrir o Resina Studio")
         .run(|app, e| if let RunEvent::Exit = e { if let Some(t) = app.state::<Pty>().0.lock().unwrap().as_mut() { let _ = t.child.kill(); } });
