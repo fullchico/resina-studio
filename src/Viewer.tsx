@@ -5,7 +5,7 @@ import { PLATE, type Loaded, type V3, type View } from "./api";
 
 /** `hang`: de cabeça para baixo, como a peça fica na impressora. */
 export type Aim = { n: number; azimuth: number; elevation: number; hang?: boolean };
-type Props = { models: Loaded[]; cut: number; height: number; supports: boolean; xray: boolean; resin: number | null; aim: Aim };
+type Props = { models: Loaded[]; cut: number; height: number; supports: boolean; xray: boolean; resin: number | null; ghost: boolean; aim: Aim };
 type Scene = { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: TrackballControls; group: THREE.Group; draw: () => void; side: THREE.Plane; top: THREE.Plane; resin: THREE.Mesh };
 
 const geometry = new WeakMap<Float32Array, THREE.BufferGeometry>();
@@ -44,7 +44,7 @@ function badge(text: string, at: THREE.Vector3, z: number) {
   return s;
 }
 
-export default function Viewer({ models, cut, height, supports, xray, resin, aim }: Props) {
+export default function Viewer({ models, cut, height, supports, xray, resin, ghost, aim }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const ref = useRef<Scene | null>(null);
 
@@ -108,6 +108,12 @@ export default function Viewer({ models, cut, height, supports, xray, resin, aim
       const mat = (color: string, side: THREE.Side, opacity = 1) =>
         new THREE.MeshStandardMaterial({ color, side, flatShading: true, roughness: 0.75, clippingPlanes: clip, transparent: opacity < 1, opacity, depthWrite: opacity === 1 });
       g.add(new THREE.Mesh(geo(m.mesh), mat("#b0c5ce", THREE.FrontSide, xray ? 0.16 : 1)));
+      // Na simulação, a peça inteira aparece transparente e a parte já impressa, sólida.
+      if (ghost) {
+        const whole = new THREE.Mesh(geo(m.mesh), new THREE.MeshStandardMaterial({ color: "#b0c5ce", flatShading: true, transparent: true, opacity: 0.16, depthWrite: false }));
+        whole.renderOrder = 1;
+        g.add(whole);
+      }
       if (!xray) g.add(new THREE.Mesh(geo(m.mesh), mat("#e2783a", THREE.BackSide)));
       if (m.cavity) g.add(new THREE.Mesh(geo(m.cavity), mat("#f3ead9", THREE.DoubleSide, xray ? 0.3 : 1)));
       if (xray) for (const p of m.report?.pillars ?? []) {
@@ -136,7 +142,7 @@ export default function Viewer({ models, cut, height, supports, xray, resin, aim
       s.group.add(g);
     }
     s.draw();
-  }, [models, supports, xray]);
+  }, [models, supports, xray, ghost]);
 
   useEffect(() => {
     const s = ref.current!;
@@ -147,7 +153,7 @@ export default function Viewer({ models, cut, height, supports, xray, resin, aim
     s.resin.visible = resin !== null;
     s.resin.position.z = resin ?? 0;
     s.draw();
-  }, [cut, height, resin, models, supports, xray]);
+  }, [cut, height, resin, models, supports, xray, ghost]);
 
   const framed = models.map((m) => m.id).join();
   useEffect(() => {

@@ -145,7 +145,7 @@ export default function App() {
   return (
     <div className={page ? "app solo" : "app"}>
       <main>
-        <Viewer models={models} cut={cut} height={top} supports={supports} xray={xray} resin={printing && top < tallest ? top : null} aim={aim} />
+        <Viewer models={models} cut={cut} height={top} supports={supports} xray={xray} resin={printing && top < tallest ? top : null} ghost={printing && top < tallest} aim={aim} />
         {error && <p className="error" role="alert">{error}</p>}
         {!models.length && !error && <div className="empty"><h1>Peça um modelo ao Claude</h1><p>Arraste um STL para o terminal e diga o que quer fazer. O resultado aparece aqui.</p></div>}
         {session && models.length > 0 && (
