@@ -1,0 +1,13 @@
+node_modules
+dist
+target
+src-tauri/gen
+.DS_Store
+# Modelos e fatiados não entram no repositório: têm dono e pesam muito.
+*.stl
+*.ctb
+*.chitubox
+*.cbddlp
+modelos/
+.claude/settings.local.json
+__pycache__
