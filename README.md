@@ -18,7 +18,8 @@ Precisa de [Rust](https://rustup.rs) 1.89+, Node 20+, pnpm e [Claude Code](https
 
 ```sh
 pnpm install
-pnpm tauri build   # app em target/release/bundle
+pnpm tauri build
+cp -R "target/release/bundle/macos/Resina Studio.app" /Applications/
 pnpm cli           # opcional: `resina` em qualquer terminal
 ```
 
