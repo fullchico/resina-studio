@@ -1,8 +1,9 @@
-//! Visualizador: lê a sessão que a CLI escreve e hospeda o terminal do Claude. Não edita modelos.
+//! Visualizador: lê a sessão que a CLI escreve e hospeda o terminal do Claude.
+//! Só troca de projeto e grava o CTB; quem edita modelos é a CLI.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
-use resina_core::{cli, mesh::Tri, session::{self, Cache, Ready, Session}, Result};
+use resina_core::{cli, library::{self, Library}, mesh::Tri, page::base64, session::{self, Cache, Engine, Ready, Session}, Result};
 use std::{io::{Read, Write}, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 use tauri::{ipc::{Channel, InvokeResponseBody, Response}, AppHandle, Emitter, Manager, RunEvent, State};
 
@@ -22,7 +23,40 @@ fn ready(c: &Shared, id: u32) -> Result<Ready> {
 }
 
 #[tauri::command]
-fn current_session() -> Result<serde_json::Value> { Ok(Session::load(&session::path())?.screen()) }
+fn current_session() -> Result<serde_json::Value> {
+    let p = session::path();
+    let mut v = Session::load(&p)?.screen();
+    v["project"] = library::folder(&p).and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned())).into();
+    Ok(v)
+}
+#[tauri::command]
+async fn projects() -> Result<Vec<serde_json::Value>> {
+    work(|| Library::default().list().into_iter().map(|p| {
+        let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
+        v["cover"] = p.cover.and_then(|c| std::fs::read(c).ok()).map(|d| format!("data:image/png;base64,{}", base64(&d))).into();
+        Ok(v)
+    }).collect()).await
+}
+#[tauri::command]
+fn open_project(name: String) -> Result<()> { Library::default().open(&name).map(|_| ()) }
+/// Mostra a pasta do projeto, ou o arquivo dado, no gerenciador de arquivos.
+#[tauri::command]
+fn reveal(project: Option<String>, file: Option<String>) -> Result<()> {
+    let target = match (project, file) {
+        (Some(n), _) => Library::default().list().into_iter().find(|p| p.name == n).ok_or("Este projeto não existe mais.")?.path,
+        (_, Some(f)) => f.into(),
+        _ => return Err("Nada para mostrar.".into()),
+    };
+    let mut c = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" });
+    if cfg!(target_os = "macos") && target.is_file() { c.arg("-R"); }
+    c.arg(if cfg!(target_os = "macos") || target.is_dir() { target.as_path() } else { target.parent().unwrap_or(&target) });
+    c.status().map(|_| ()).map_err(|e| format!("Não consegui abrir a pasta: {e}"))
+}
+/// O usuário escolheu o destino no diálogo do sistema, que já perguntou antes de substituir.
+#[tauri::command]
+async fn export_ctb(path: String, id: Option<u32>, version: u32) -> Result<String> {
+    work(move || Ok(Engine::current().call("fatiar", &serde_json::json!({ "caminho": path, "id": id, "versao": version, "sobrescrever": true }))?.text)).await
+}
 #[tauri::command]
 async fn model_mesh(c: State<'_, Shared>, id: u32) -> Result<Response> {
     let c = c.inner().clone();
@@ -97,7 +131,8 @@ fn watch(app: AppHandle) {
         let mut last = None;
         loop {
             let now = std::fs::metadata(session::path()).ok().map(|m| (m.modified().ok(), m.len()));
-            if now != last { last = now; let _ = app.emit("session", ()); }
+            let now = (session::path(), now);
+            if Some(&now) != last.as_ref() { last = Some(now); let _ = app.emit("session", ()); }
             std::thread::sleep(Duration::from_millis(250));
         }
     });
@@ -107,10 +142,11 @@ fn main() {
     let mut a = std::env::args();
     if a.next().is_some_and(|p| std::path::Path::new(&p).file_stem().is_some_and(|n| n == "resina")) { std::process::exit(cli::run(&a.collect::<Vec<_>>())); }
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
         .manage(Pty::default())
         .setup(|app| { watch(app.handle().clone()); Ok(()) })
-        .invoke_handler(tauri::generate_handler![current_session, model_mesh, hollow_mesh, layer_preview, term_open, term_write, term_resize])
+        .invoke_handler(tauri::generate_handler![current_session, projects, open_project, reveal, export_ctb, model_mesh, hollow_mesh, layer_preview, term_open, term_write, term_resize])
         .build(tauri::generate_context!())
         .expect("falha ao abrir o Resina Studio")
         .run(|app, e| if let RunEvent::Exit = e { if let Some(t) = app.state::<Pty>().0.lock().unwrap().as_mut() { let _ = t.child.kill(); } });

@@ -1,6 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { drawLayer, load, page, PLATE, type Loaded, type Screen } from "./api";
+import Print from "./Print";
+import Projects from "./Projects";
 import Terminal from "./Terminal";
 import Viewer, { HOME, type Aim } from "./Viewer";
 
@@ -75,7 +77,9 @@ export default function App() {
   const [aim, setAim] = useState<Aim>({ n: 0, ...HOME });
   const [printing, setPrinting] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const seen = useRef<number | null>(null);
+  const [tab, setTab] = useState<"modelo" | "projetos">("modelo");
+  const [printer, setPrinter] = useState(false);
+  const seen = useRef("");
 
   useEffect(() => {
     let turn = 0;
@@ -87,7 +91,8 @@ export default function App() {
         setSession(s);
         setError("");
         // `resina mostrar` move a câmera; as outras edições não mexem na vista do usuário.
-        if (s.view_revision && s.view_revision !== seen.current) {
+        const mark = `${s.project}|${s.view_revision}`;
+        if (mark !== seen.current) {
           setCut(s.view.cut ?? OFF);
           setTop(s.view.top ?? OFF);
           setSupports(s.view.supports);
@@ -96,7 +101,7 @@ export default function App() {
           setPlaying(false);
           setAim((a) => ({ n: a.n + 1, azimuth: s.view.azimuth, elevation: s.view.elevation }));
         }
-        seen.current = s.view_revision;
+        seen.current = mark;
       } catch (e) {
         if (mine === turn) setError(String(e));
       }
@@ -145,6 +150,19 @@ export default function App() {
   return (
     <div className={page ? "app solo" : "app"}>
       <main>
+        {!page && (
+          <header>
+            <nav>
+              <button aria-pressed={tab === "modelo"} onClick={() => setTab("modelo")}>Modelo</button>
+              <button aria-pressed={tab === "projetos"} onClick={() => setTab("projetos")}>Projetos</button>
+            </nav>
+            <h2>{session?.project}</h2>
+            <button className="main" disabled={!models.length} onClick={() => setPrinter(true)}>Imprimir</button>
+          </header>
+        )}
+        {tab === "projetos" && <Projects session={session} onOpen={() => setTab("modelo")} />}
+        {printer && session && <Print session={session} onClose={() => setPrinter(false)} />}
+        <div className="stagebox">
         <Viewer models={models} cut={cut} height={top} supports={supports} xray={xray} resin={printing && top < tallest ? top : null} ghost={printing && top < tallest} aim={aim} />
         {error && <p className="error" role="alert">{error}</p>}
         {!models.length && !error && <div className="empty"><h1>Peça um modelo ao Claude</h1><p>Arraste um STL para o terminal e diga o que quer fazer. O resultado aparece aqui.</p></div>}
@@ -168,6 +186,7 @@ export default function App() {
             </div>
           </>
         )}
+        </div>
       </main>
       {!page && <aside><Terminal /></aside>}
     </div>

@@ -20,8 +20,9 @@ fn exec(a: &[String]) -> Result<String> {
         let text = params.iter().any(|p| p.0 == k && p.1 == "string");
         args.insert(k.into(), if text { v.into() } else { serde_json::from_str(v).map_err(|_| format!("Valor inválido em `{kv}`."))? });
     }
-    let file = session::path();
-    let o = Engine::new(file.clone()).call(tool, &Value::Object(args))?;
+    let mut e = Engine::current();
+    let o = e.call(tool, &Value::Object(args))?;
+    let file = e.file;
     let Some(d) = o.png else { return Ok(o.text) };
     let p = file.with_file_name(format!("{tool}.png"));
     session::write_file(&p, &d)?;

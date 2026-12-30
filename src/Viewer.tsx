@@ -155,7 +155,7 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
     s.draw();
   }, [cut, height, resin, models, supports, xray, ghost]);
 
-  const framed = models.map((m) => m.id).join();
+  const framed = models.map((m) => `${m.id}${m.path}`).join();
   useEffect(() => {
     const s = ref.current!;
     const box = new THREE.Box3().setFromObject(s.group);

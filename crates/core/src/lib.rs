@@ -5,6 +5,7 @@ pub mod grid;
 pub mod hollow;
 pub mod islands;
 
+pub mod library;
 pub mod mesh;
 pub mod page;
 pub mod render;

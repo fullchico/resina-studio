@@ -13,7 +13,8 @@ export type Model = {
   islands: { pos: V3; area: number }[] | null;
 };
 export type View = { azimuth: number; elevation: number; cut: number | null; top: number | null; supports: boolean };
-export type Session = { revision: number; models: Model[]; settings: { layer: number; bottom_layers: number }; times: [number, number]; view: View; view_revision: number; message: string };
+export type Project = { name: string; path: string; current: boolean; models: string[]; files: string[]; modified: number; cover: string | null };
+export type Session = { project?: string | null; revision: number; models: Model[]; settings: { layer: number; exposure: number; bottom_exposure: number; bottom_layers: number }; times: [number, number]; view: View; view_revision: number; message: string };
 export type Loaded = Model & { mesh: Float32Array; cavity?: Float32Array };
 
 export type Screen = Omit<Session, "models"> & { models: Loaded[] };
@@ -84,6 +85,14 @@ export async function drawLayer(ctx: CanvasRenderingContext2D, n: number) {
   px.forEach((v, i) => img.data.set([v, v, v, 255], i * 4));
   ctx.putImageData(img, 0, 0);
 }
+
+export const app = {
+  projects: () => invoke<Project[]>("projects"),
+  open: (name: string) => invoke("open_project", { name }),
+  revealProject: (project: string) => invoke("reveal", { project }),
+  revealFile: (file: string) => invoke("reveal", { file }),
+  print: (path: string, id: number | null, version: number) => invoke<string>("export_ctb", { path, id, version }),
+};
 
 export const term = {
   open(rows: number, cols: number, onData: (d: Uint8Array) => void) {

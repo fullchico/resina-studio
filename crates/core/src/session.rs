@@ -1,5 +1,5 @@
 //! Sessão compartilhada em disco. A CLI escreve; o visualizador só lê.
-use crate::{ctb, hollow::{self, Hollow, Params, Report}, islands::{self, Island}, mesh::{self, Tri}, page, render::{self, Part, View}, slicer::*, Result};
+use crate::{ctb, hollow::{self, Hollow, Params, Report}, islands::{self, Island}, library::{self, Library}, mesh::{self, Tri}, page, render::{self, Part, View}, slicer::*, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
@@ -20,13 +20,14 @@ impl Model {
 #[serde(default)]
 pub struct Session { pub revision: u64, pub next: u32, pub models: Vec<Model>, pub settings: Settings, pub view: View, pub view_revision: u64, pub message: String }
 
+/// Sessão do projeto aberto, ou a de `RESINA_SESSAO`.
 pub fn path() -> PathBuf {
-    std::env::var_os("RESINA_SESSAO").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()).join(".resina-studio/sessao.json"))
+    std::env::var_os("RESINA_SESSAO").map(PathBuf::from).unwrap_or_else(|| Library::default().session())
 }
 /// Pasta do repositório, onde o Claude encontra as skills e guarda scripts e páginas.
 pub fn project() -> PathBuf {
     let p = std::env::var_os("RESINA_PROJETO").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    p.canonicalize().unwrap_or_else(|_| path().parent().map(Path::to_path_buf).unwrap_or_default())
+    p.canonicalize().unwrap_or_else(|_| library::data_dir())
 }
 impl Session {
     /// O que a tela precisa: a sessão mais o tempo por camada, em segundos.
@@ -38,7 +39,11 @@ impl Session {
     }
     pub fn load(p: &Path) -> Result<Self> {
         match std::fs::read(p) {
-            Ok(d) => serde_json::from_slice(&d).map_err(|e| format!("Sessão corrompida em {}: {e}", p.display())),
+            Ok(d) => {
+                let mut s: Self = serde_json::from_slice(&d).map_err(|e| format!("Sessão corrompida em {}: {e}", p.display()))?;
+                if let Some(d) = library::folder(p) { for m in &mut s.models { m.path = d.join(&m.path); } }
+                Ok(s)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("Não consegui ler a sessão: {e}")),
         }
@@ -46,7 +51,10 @@ impl Session {
     fn save(&mut self, p: &Path) -> Result<()> {
         self.revision += 1;
         if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
-        write_file(p, &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?)
+        // Caminhos relativos: a pasta do projeto pode mudar de lugar ou de nome.
+        let mut disk = self.clone();
+        if let Some(d) = library::folder(p) { for m in &mut disk.models { if let Ok(r) = m.path.strip_prefix(&d) { m.path = r.into(); } } }
+        write_file(p, &serde_json::to_vec_pretty(&disk).map_err(|e| e.to_string())?)
     }
     fn model(&mut self, id: u32) -> Result<&mut Model> { self.models.iter_mut().find(|m| m.id == id).ok_or_else(|| format!("Não há modelo com id {id}. Use `estado` para ver os ids.")) }
     fn arrange(&mut self, pr: &Printer) {
@@ -120,7 +128,10 @@ impl From<String> for Output { fn from(text: String) -> Self { Output { text, pn
 type Param = (&'static str, &'static str, bool, &'static str);
 pub const TOOLS: &[(&str, &str, &[Param])] = &[
     ("estado", "Mostra modelos na mesa, posições, escavação e ajustes de impressão.", &[]),
-    ("abrir_modelo", "Abre um STL e organiza a mesa. Prefira STL já com suportes: esta ferramenta não cria suportes. Avisa se a malha está aberta.", &[("caminho", "string", true, "Caminho absoluto do .stl")]),
+    ("projetos", "Lista os projetos e marca o que está aberto.", &[]),
+    ("criar_projeto", "Cria uma pasta de projeto em modelos/ e passa a trabalhar nela.", &[("nome", "string", true, "Nome da pasta")]),
+    ("abrir_projeto", "Troca o projeto aberto, também na tela do usuário.", &[("nome", "string", true, "Nome da pasta")]),
+    ("abrir_modelo", "Copia um STL para a pasta do projeto, abre e organiza a mesa. Prefira STL já com suportes: esta ferramenta não cria suportes. Avisa se a malha está aberta.", &[("caminho", "string", true, "Caminho do .stl. Sem projeto aberto, cria um com o nome do arquivo")]),
     ("remover_modelo", "Tira um modelo da mesa. Não apaga o arquivo.", &[("id", "integer", true, "Id do modelo")]),
     ("posicionar", "Move ou gira um modelo. X vai de -41 a 41 e Y de -65 a 65, a partir do centro.", &[("id", "integer", true, "Id do modelo"), ("x", "number", false, "mm"), ("y", "number", false, "mm"), ("giro", "number", false, "Graus em torno do eixo vertical")]),
     ("organizar", "Distribui os modelos na mesa com 3 mm entre eles.", &[]),
@@ -130,8 +141,8 @@ pub const TOOLS: &[(&str, &str, &[Param])] = &[
     ("ajustar_impressao", "Muda os parâmetros de impressão. A exposição depende da resina: confirme com o usuário antes de fatiar.", &[("camada", "number", false, "mm"), ("exposicao", "number", false, "s"), ("exposicao_base", "number", false, "s"), ("camadas_base", "integer", false, ""), ("elevacao", "number", false, "mm"), ("subida", "number", false, "mm/min"), ("subida_base", "number", false, "mm/min"), ("descida", "number", false, "mm/min"), ("espera", "number", false, "s"), ("densidade", "number", false, "g/ml")]),
     ("mostrar", "Muda a vista no visualizador do usuário e devolve a mesma imagem. Laranja é resina cortada; creme é a cavidade.", &[("azimute", "number", false, "Graus em volta da peça, padrão -51"), ("elevacao", "number", false, "Graus acima da mesa; negativo olha por baixo. Padrão 24"), ("corte", "number", false, "Esconde tudo com X acima deste valor em mm. Sem ele, não corta"), ("altura", "number", false, "Esconde tudo acima desta altura em mm"), ("suportes", "boolean", false, "Mostrar suportes, padrão true")]),
     ("ver_camada", "Devolve a imagem de uma camada, como a impressora vai expor.", &[("camada", "integer", true, "Número da camada, a partir de 1")]),
-    ("pagina", "Gera um HTML único da mesa atual, que abre em qualquer navegador: 3D, corte, furos, estrutura e simulação da impressão.", &[("caminho", "string", false, "Destino .html. Padrão: modelos/<nome>.html no projeto"), ("sobrescrever", "boolean", false, "Necessário se o caminho informado já existe")]),
-    ("fatiar", "Fatia a mesa e grava o CTB para a ELEGOO Mars 2 Pro, conferindo o arquivo gravado.", &[("caminho", "string", true, "Destino .ctb"), ("versao", "integer", false, "3 (padrão) ou 2, para firmware antigo"), ("sobrescrever", "boolean", false, "Necessário se o arquivo já existe")]),
+    ("pagina", "Gera um HTML único da mesa atual, que abre em qualquer navegador: 3D, corte, furos, estrutura e simulação da impressão.", &[("caminho", "string", false, "Destino .html. Padrão: <projeto>.html na pasta do projeto"), ("sobrescrever", "boolean", false, "Necessário se o caminho informado já existe")]),
+    ("fatiar", "Fatia a mesa e grava o CTB para a ELEGOO Mars 2 Pro, conferindo o arquivo gravado.", &[("caminho", "string", true, "Destino .ctb"), ("id", "integer", false, "Só este modelo. Sem ele, fatia a mesa inteira"), ("versao", "integer", false, "3 (padrão) ou 2, para firmware antigo"), ("sobrescrever", "boolean", false, "Necessário se o arquivo já existe")]),
     ("converter_ctb", "Regrava um CTB v4/v5 em v3 ou v2 sem mudar as camadas, para impressoras que recusam o formato novo.", &[("entrada", "string", true, "CTB original"), ("saida", "string", true, "Destino .ctb"), ("versao", "integer", false, "3 (padrão) ou 2"), ("sobrescrever", "boolean", false, "Necessário se o destino já existe")]),
     ("conferir_ctb", "Decodifica todas as camadas de um CTB e mostra versão, tempos e volume.", &[("caminho", "string", true, "Arquivo .ctb")]),
 ];
@@ -156,14 +167,37 @@ fn describe(r: &Report) -> String {
     format!("oco: de {:.1} para {:.1} ml, parede mínima {:.2} mm, {} furos, {} pilares. Resina presa: {}", r.before_ml, r.after_ml, r.min_wall, r.holes.len(), r.pillars.len(), d.join("; "))
 }
 
-pub struct Engine { pub file: PathBuf, pub cache: Cache }
+pub struct Engine { pub file: PathBuf, pub cache: Cache, pub library: Option<Library> }
 impl Engine {
-    pub fn new(file: PathBuf) -> Self { Engine { file, cache: Cache::default() } }
+    /// Uma sessão avulsa, sem projetos.
+    pub fn new(file: PathBuf) -> Self { Engine { file, cache: Cache::default(), library: None } }
+    pub fn with(library: Library) -> Self { Engine { file: library.session(), cache: Cache::default(), library: Some(library) } }
+    pub fn current() -> Self { if std::env::var_os("RESINA_SESSAO").is_some() { Self::new(path()) } else { Self::with(Library::default()) } }
+
+    fn projects(&mut self, tool: &str, a: &Args) -> Result<Output> {
+        let l = self.library.as_ref().ok_or("RESINA_SESSAO está definida: esta sessão não usa projetos.")?;
+        if tool == "projetos" {
+            let v: Vec<String> = l.list().iter().map(|p| format!("{} {}: {} ({})", if p.current { "*" } else { " " }, p.name, if p.models.is_empty() { "vazio".into() } else { p.models.join(", ") }, p.path.display())).collect();
+            return Ok(if v.is_empty() { "Nenhum projeto ainda.".to_string() } else { v.join("\n") }.into());
+        }
+        let name = a.path("nome")?.to_string_lossy().into_owned();
+        self.file = if tool == "criar_projeto" { l.create(&name)? } else { l.open(&name)? };
+        Ok(format!("Projeto aberto: {name}, em {}", library::folder(&self.file).unwrap_or_default().display()).into())
+    }
 
     pub fn call(&mut self, tool: &str, args: &Value) -> Result<Output> {
         let known = TOOLS.iter().find(|t| t.0 == tool).ok_or_else(|| format!("Comando desconhecido: {tool}"))?;
         if let Some(k) = args.as_object().into_iter().flat_map(|o| o.keys()).find(|k| !known.2.iter().any(|p| p.0 == **k)) { return Err(format!("`{tool}` não tem o parâmetro `{k}`.")); }
         let a = Args(args);
+        if ["projetos", "criar_projeto", "abrir_projeto"].contains(&tool) { return self.projects(tool, &a); }
+        if tool == "abrir_modelo" && library::folder(&self.file).is_none() {
+            if let Some(l) = &self.library {
+                let p = a.path("caminho")?;
+                if !p.is_file() { return Err(format!("Não achei o arquivo {}.", p.display())); }
+                self.file = l.create_unique(&p.file_stem().unwrap_or_default().to_string_lossy())?;
+            }
+        }
+        let folder = library::folder(&self.file);
         // Comandos em paralelo esperam a vez, senão um apagaria a edição do outro.
         if let Some(d) = self.file.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
         let lock = std::fs::File::create(self.file.with_extension("trava")).map_err(|e| e.to_string())?;
@@ -176,6 +210,7 @@ impl Engine {
             "abrir_modelo" => {
                 let p = a.path("caminho")?.canonicalize().map_err(|e| format!("Não achei o arquivo: {e}"))?;
                 let (t, body, parts) = self.cache.load(&p)?;
+                let p = match &folder { Some(d) => library::bring(&p, d)?, None => p };
                 let size = mesh::bounds(&t).size();
                 s.next += 1;
                 let m = Model { id: s.next, name: p.file_stem().unwrap_or_default().to_string_lossy().into(), path: p, size, triangles: t.len(), body, supports: parts - 1, body_ml: mesh::volume(&t[..body]).abs() / 1000.0, open_edges: mesh::open_edges(&t), angle: 0.0, x: 0.0, y: 0.0, hollow: None, report: None, islands: None };
@@ -241,10 +276,10 @@ impl Engine {
             "pagina" => {
                 changed = false;
                 let first = s.models.first().ok_or("A mesa está vazia.")?;
-                let p = if args.get("caminho").is_some() { a.target("caminho", "html")? } else {
-                    let d = project().join("modelos");
-                    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-                    d.join(format!("{}.html", first.name))
+                let p = match (&folder, args.get("caminho")) {
+                    (_, Some(_)) => a.target("caminho", "html")?,
+                    (Some(d), _) => d.join(format!("{}.html", d.file_name().unwrap_or_default().to_string_lossy())),
+                    _ => self.file.with_file_name(format!("{}.html", first.name)),
                 };
                 let d = page::build(&s, &self.ready(&s)?)?;
                 write_file(&p, &d)?;
@@ -252,6 +287,8 @@ impl Engine {
             }
             "fatiar" => {
                 let p = a.target("caminho", "ctb")?;
+                if let Some(id) = a.int("id")? { s.model(id)?; s.models.retain(|m| m.id == id); }
+                changed = false;
                 let r = self.ready(&s)?;
                 let it: Vec<Item> = r.iter().map(Ready::item).collect();
                 let v = a.int("versao")?.unwrap_or(3);
@@ -260,6 +297,7 @@ impl Engine {
                 format!("{} gravado e conferido (CTB v{v}): {} camadas, {:.1} ml, {:.1} g, cerca de {}. Exposição {} s, base {} s em {} camadas.", p.display(), sum.layers, sum.ml, sum.grams, hms(sum.seconds), s.settings.exposure, s.settings.bottom_exposure, s.settings.bottom_layers).into()
             }
             "converter_ctb" => {
+                changed = false;
                 let (i, o, v) = (a.path("entrada")?, a.target("saida", "ctb")?, a.int("versao")?.unwrap_or(3));
                 if o.canonicalize().ok().is_some_and(|x| Some(x) == i.canonicalize().ok()) { return Err("A saída não pode ser o próprio arquivo de entrada.".into()); }
                 check_and_save(&o, &ctb::convert(&std::fs::read(&i).map_err(|e| format!("Não consegui ler {}: {e}", i.display()))?, v)?)?;
@@ -277,11 +315,22 @@ impl Engine {
             if tool != "mostrar" { s.message = out.text.lines().next().unwrap_or_default().into(); }
             self.cache.keep(&s);
             s.save(&self.file)?;
+            if ["abrir_modelo", "remover_modelo", "escavar", "desfazer_escavacao"].contains(&tool) { self.cover(&s)?; }
         }
-        Ok(out)
+        // O usuário pode trocar de projeto na tela: cada resposta diz onde a edição caiu.
+        Ok(match &folder { Some(d) => Output { text: format!("[{}] {}", d.file_name().unwrap_or_default().to_string_lossy(), out.text), png: out.png }, None => out })
     }
 
     pub fn ready(&mut self, s: &Session) -> Result<Vec<Ready>> { s.models.iter().map(|m| self.cache.ready(m)).collect() }
+
+    /// Miniatura da aba Projetos.
+    fn cover(&mut self, s: &Session) -> Result<()> {
+        let p = self.file.with_file_name("capa.png");
+        if s.models.is_empty() { let _ = std::fs::remove_file(p); return Ok(()); }
+        let r = self.ready(s)?;
+        let parts: Vec<Part> = r.iter().map(|r| Part { tris: &r.tris[..r.body], angle: r.angle, offset: r.offset, hollow: None, cavity: false }).collect();
+        write_file(&p, &render::png(400, 300, png::ColorType::Rgb, render::render(&parts, &View::default(), 400, 300).as_flattened())?)
+    }
 
     fn status(&self, s: &Session, pr: &Printer) -> String {
         if s.models.is_empty() { return "A mesa está vazia. Abra um STL com `abrir_modelo`.".into(); }
@@ -339,6 +388,36 @@ mod tests {
         assert_eq!((m.x, m.y, m.angle), (5.0, 5.0, 5.0), "edições paralelas se perderam");
         call("posicionar", json!({ "id": 1, "x": 35 })).unwrap();
         assert!(call("fatiar", json!({ "caminho": dir.join("fora.ctb") })).is_err(), "fora da mesa");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn projetos_guardam_copia_e_nao_se_misturam() {
+        let dir = std::env::temp_dir().join(format!("resina-projetos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = dir.join("peça.stl");
+        let mut d = vec![0u8; 80];
+        let t = mesh::cuboid([0.0; 3], [10.0; 3]);
+        d.extend((t.len() as u32).to_le_bytes());
+        for f in &t { d.extend([0; 12]); for v in f.iter().flatten() { d.extend(v.to_le_bytes()); } d.extend([0; 2]); }
+        std::fs::write(&stl, &d).unwrap();
+        let lib = || Library { root: dir.join("modelos"), pointer: dir.join("atual") };
+        let call = |n: &str, a: Value| Engine::with(lib()).call(n, &a).map(|o| o.text);
+        // Sem projeto aberto, abrir um modelo cria um.
+        assert!(call("abrir_modelo", json!({ "caminho": stl })).unwrap().starts_with("[peça]"));
+        std::fs::remove_file(&stl).unwrap();
+        assert!(call("ver_camada", json!({ "camada": 1 })).is_ok(), "o projeto tem a própria cópia");
+        call("criar_projeto", json!({ "nome": "Outro" })).unwrap();
+        assert!(call("estado", json!({})).unwrap().contains("vazia"));
+        assert!(call("criar_projeto", json!({ "nome": "Outro" })).is_err());
+        for n in ["../fora", "a/b", ".oculto", " "] { assert!(call("criar_projeto", json!({ "nome": n })).is_err(), "{n}"); }
+        // Renomear a pasta não quebra os caminhos.
+        std::fs::rename(dir.join("modelos/peça"), dir.join("modelos/Renomeado")).unwrap();
+        call("abrir_projeto", json!({ "nome": "Renomeado" })).unwrap();
+        assert!(call("ver_camada", json!({ "camada": 1 })).is_ok());
+        let l = lib().list();
+        assert_eq!(l.len(), 2);
+        assert!(l.iter().any(|p| p.name == "Renomeado" && p.current && p.models == ["peça"] && p.cover.is_some()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

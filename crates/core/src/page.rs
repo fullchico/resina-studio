@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use serde_json::json;
 use std::{collections::HashMap, io::Write};
 
-fn base64(d: &[u8]) -> String {
+pub fn base64(d: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(d.len() * 4 / 3 + 4);
     for c in d.chunks(3) {
