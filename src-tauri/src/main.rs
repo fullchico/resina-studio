@@ -4,7 +4,7 @@
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use resina_core::{cli, library::{self, Library}, mesh::Tri, page::base64, session::{self, Cache, Engine, Ready, Session}, Result};
-use std::{io::{Read, Write}, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
+use std::{io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Duration};
 use tauri::{ipc::{Channel, InvokeResponseBody, Response}, AppHandle, Emitter, Manager, RunEvent, State};
 
 type Shared = Arc<Mutex<Cache>>;
@@ -16,9 +16,10 @@ async fn work<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static)
     tauri::async_runtime::spawn_blocking(f).await.map_err(|_| "O motor falhou ao processar este modelo.".to_string())?
 }
 fn raw(t: &[Tri]) -> Response { Response::new(t.iter().flatten().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()) }
-fn ready(c: &Shared, id: u32) -> Result<Ready> {
+/// O caminho confere o projeto: os ids se repetem entre projetos, e o usuário pode trocar no meio da carga.
+fn ready(c: &Shared, id: u32, path: &Path) -> Result<Ready> {
     let s = Session::load(&session::path())?;
-    let m = s.models.iter().find(|m| m.id == id).ok_or("Este modelo saiu da mesa.")?;
+    let m = s.models.iter().find(|m| m.id == id && m.path == path).ok_or("Este modelo saiu da mesa.")?;
     c.lock().unwrap_or_else(|e| e.into_inner()).ready(m)
 }
 
@@ -60,14 +61,14 @@ async fn export_ctb(path: String, id: Option<u32>, version: u32) -> Result<Strin
     work(move || Ok(Engine::current().call("fatiar", &serde_json::json!({ "caminho": path, "id": id, "versao": version, "sobrescrever": true }))?.text)).await
 }
 #[tauri::command]
-async fn model_mesh(c: State<'_, Shared>, id: u32) -> Result<Response> {
+async fn model_mesh(c: State<'_, Shared>, id: u32, path: PathBuf) -> Result<Response> {
     let c = c.inner().clone();
-    work(move || Ok(raw(&ready(&c, id)?.tris))).await
+    work(move || Ok(raw(&ready(&c, id, &path)?.tris))).await
 }
 #[tauri::command]
-async fn hollow_mesh(c: State<'_, Shared>, id: u32) -> Result<Response> {
+async fn hollow_mesh(c: State<'_, Shared>, id: u32, path: PathBuf) -> Result<Response> {
     let c = c.inner().clone();
-    work(move || Ok(raw(&ready(&c, id)?.hollow.ok_or("Este modelo não está oco.")?.surface()))).await
+    work(move || Ok(raw(&ready(&c, id, &path)?.hollow.ok_or("Este modelo não está oco.")?.surface()))).await
 }
 #[tauri::command]
 async fn layer_preview(c: State<'_, Shared>, layer: usize) -> Result<Response> {

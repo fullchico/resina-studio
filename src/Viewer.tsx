@@ -78,6 +78,12 @@ function badge(text: string, at: THREE.Vector3, z: number) {
   return s;
 }
 
+/** Distância, em raios da peça, para ela caber na janela. */
+function fit(c: THREE.PerspectiveCamera) {
+  const half = THREE.MathUtils.degToRad(c.fov / 2);
+  return 1 / Math.sin(Math.min(half, Math.atan(Math.tan(half) * c.aspect)));
+}
+
 export default function Viewer({ models, cut, height, supports, xray, resin, ghost, rulers, point, onPick, aim }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const ref = useRef<Scene | null>(null);
@@ -101,8 +107,7 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
       for (const g of s.group.children) for (const c of g.children) if (c.userData.pick) box.expandByObject(c);
       if (box.isEmpty()) return;
       const ball = box.getBoundingSphere(new THREE.Sphere());
-      const half = THREE.MathUtils.degToRad(s.camera.fov / 2);
-      far = ball.radius / Math.sin(Math.min(half, Math.atan(Math.tan(half) * s.camera.aspect)));
+      far = ball.radius * fit(s.camera);
       s.controls.target.copy(ball.center);
     }
     s.camera.position.copy(s.controls.target).add(new THREE.Vector3(Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), (hang ? -1 : 1) * Math.sin(e)).multiplyScalar(far));
@@ -184,9 +189,13 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
     let alive = true;
     (function tick() { if (alive) { controls.update(); requestAnimationFrame(tick); } })();
     const size = new ResizeObserver(() => {
+      if (!el.clientWidth || !el.clientHeight) return;
       renderer.setSize(el.clientWidth, el.clientHeight);
-      camera.aspect = el.clientWidth / Math.max(1, el.clientHeight);
+      // A peça continua cabendo quando a janela estreita, no zoom que o usuário deixou.
+      const before = fit(camera);
+      camera.aspect = el.clientWidth / el.clientHeight;
       camera.updateProjectionMatrix();
+      camera.position.sub(controls.target).multiplyScalar(fit(camera) / before).add(controls.target);
       controls.handleResize();
       draw();
     });
@@ -216,7 +225,8 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
 
   useEffect(() => {
     const s = ref.current!;
-    s.group.traverse((o) => { if (o instanceof THREE.Sprite) o.material.map?.dispose(); if (o instanceof THREE.Mesh || o instanceof THREE.Sprite) (o.material as THREE.Material).dispose(); });
+    const old = new Set<THREE.BufferGeometry>();
+    s.group.traverse((o) => { if (o instanceof THREE.Mesh) old.add(o.geometry); if (o instanceof THREE.Sprite) o.material.map?.dispose(); if (o instanceof THREE.Mesh || o instanceof THREE.Sprite) (o.material as THREE.Material).dispose(); });
     s.group.clear();
     const clip = [s.side, s.top];
     for (const m of models) {
@@ -260,6 +270,9 @@ export default function Viewer({ models, cut, height, supports, xray, resin, gho
       for (const c of g.children) if (c instanceof THREE.Mesh && (c.geometry === geo(m.mesh) || (m.cavity && c.geometry === geo(m.cavity)))) c.userData.pick = m.name;
       s.group.add(g);
     }
+    // Sem isto, as malhas dos projetos anteriores ficam na memória da GPU.
+    s.group.traverse((o) => { if (o instanceof THREE.Mesh) old.delete(o.geometry); });
+    old.forEach((g) => g.dispose());
     s.draw();
   }, [models, supports, xray, ghost]);
 

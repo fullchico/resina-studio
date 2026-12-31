@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { drawLayer, load, page, PLATE, term, type Loaded, type Point, type Screen } from "./api";
+import { current, drawLayer, load, page, PLATE, term, type Loaded, type Point, type Screen } from "./api";
 import Print from "./Print";
 import Projects from "./Projects";
 import Terminal from "./Terminal";
@@ -81,14 +81,28 @@ export default function App() {
   const [rulers, setRulers] = useState(true);
   const [point, setPoint] = useState<Point | null>(null);
   const [printer, setPrinter] = useState(false);
+  const [loading, setLoading] = useState(true);
   const seen = useRef("");
+  const shown = useRef<string | null | undefined>(undefined);
+  const reload = useRef(() => {});
 
   useEffect(() => {
     let turn = 0;
     const refresh = async () => {
       const mine = ++turn;
       try {
-        const s = await load();
+        const info = await current();
+        if (mine !== turn) return;
+        // Projeto novo aparece já, vazio; as malhas grandes chegam depois.
+        if (info.project !== shown.current) {
+          shown.current = info.project;
+          setSession({ ...info, models: [] });
+          setLoading(true);
+          setError("");
+          setPoint(null);
+          setPrinter(false);
+        }
+        const s = await load(info);
         if (mine !== turn) return;
         setSession(s);
         setError("");
@@ -103,12 +117,14 @@ export default function App() {
           setPlaying(false);
           setAim((a) => ({ n: a.n + 1, azimuth: s.view.azimuth, elevation: s.view.elevation }));
         }
-        if (seen.current.split("|")[0] !== mark.split("|")[0]) setPoint(null);
         seen.current = mark;
       } catch (e) {
         if (mine === turn) setError(String(e));
+      } finally {
+        if (mine === turn) setLoading(false);
       }
     };
+    reload.current = refresh;
     refresh();
     if (page) return;
     const off = listen("session", refresh);
@@ -163,12 +179,14 @@ export default function App() {
             <button className="main" disabled={!models.length} onClick={() => setPrinter(true)}>Imprimir</button>
           </header>
         )}
-        {tab === "projetos" && <Projects session={session} onOpen={() => setTab("modelo")} />}
         {printer && session && <Print session={session} onClose={() => setPrinter(false)} />}
         <div className="stagebox">
+        {tab === "projetos" && <Projects session={session} onOpen={() => { setTab("modelo"); reload.current(); }} />}
+        <div className="scene">
         <Viewer models={models} cut={cut} height={top} supports={supports} xray={xray} resin={printing && top < tallest ? top : null} ghost={printing && top < tallest} rulers={rulers} point={point} onPick={setPoint} aim={aim} />
         {error && <p className="error" role="alert">{error}</p>}
-        {!models.length && !error && <div className="empty"><h1>{session?.project ? `${session.project} está vazio` : "Peça um modelo ao Claude"}</h1><p>Arraste um STL para o terminal e diga o que quer fazer. O resultado aparece aqui.</p></div>}
+        {loading && !models.length && <div className="empty" role="status"><h1>Abrindo {session?.project ?? "o modelo"}…</h1></div>}
+        {!models.length && !error && !loading && <div className="empty"><h1>{session?.project ? `${session.project} está vazio` : "Peça um modelo ao Claude"}</h1><p>Arraste um STL para o terminal e diga o que quer fazer. O resultado aparece aqui.</p></div>}
         {session && models.length > 0 && (
           <>
             <ul>{models.map((m) => <Facts key={m.id} m={m} lh={session.settings.layer} />)}</ul>
@@ -180,6 +198,10 @@ export default function App() {
                 <button onClick={() => setPoint(null)} aria-label="Limpar ponto">×</button>
               </div>
             )}
+          </>
+        )}
+        </div>
+        {session && models.length > 0 && (
             <div className="bar">
               <div className="views">
                 <button onClick={() => look({})}>Inteiro</button>
@@ -195,7 +217,6 @@ export default function App() {
               <label>Corte<input type="range" min={-PLATE.x / 2} max={PLATE.x / 2} step={0.1} value={Math.min(cut, PLATE.x / 2)} onChange={(e) => setCut(+e.target.value >= PLATE.x / 2 - 0.1 ? OFF : +e.target.value)} /></label>
               <label>Altura<input type="range" min={0.1} max={tallest} step={0.05} value={Math.min(top, tallest)} onChange={(e) => setTop(+e.target.value >= tallest - 0.05 ? OFF : +e.target.value)} /></label>
             </div>
-          </>
         )}
         </div>
       </main>

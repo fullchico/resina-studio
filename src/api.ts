@@ -24,10 +24,10 @@ export type Point = { x: number; y: number; z: number; name: string };
 export const PLATE = { x: 82.62, y: 130.56 };
 
 const meshes = new Map<string, Promise<Float32Array>>();
-function mesh(cmd: string, key: string, id: number) {
+function mesh(cmd: string, key: string, { id, path }: Model) {
   let p = meshes.get(key);
   if (!p) {
-    p = invoke<ArrayBuffer>(cmd, { id }).then((b) => new Float32Array(b));
+    p = invoke<ArrayBuffer>(cmd, { id, path }).then((b) => new Float32Array(b));
     p.catch(() => meshes.delete(key));
     meshes.set(key, p);
   }
@@ -57,18 +57,19 @@ async function unpack(b64: string) {
   return out;
 }
 
-/** Lê a sessão e só busca as malhas que mudaram. */
-export async function load(): Promise<Screen> {
+export const current = async (): Promise<Session> => page?.session ?? invoke<Session>("current_session");
+
+/** Completa a sessão com as malhas; só busca as que mudaram. */
+export async function load(s: Session): Promise<Screen> {
   if (page) {
     const p = page;
     return { ...p.session, models: await Promise.all(p.session.models.map(async (m, i) => ({ ...m, mesh: await unpack(p.meshes[i].mesh), cavity: p.meshes[i].cavity ? await unpack(p.meshes[i].cavity!) : undefined }))) };
   }
-  const s = await invoke<Session>("current_session");
   const used = new Set<string>();
   const models = await Promise.all(s.models.map(async (m) => {
     const key = `${m.id}|${m.path}`, hollow = `${key}|${JSON.stringify(m.hollow)}`;
     used.add(key).add(hollow);
-    const [a, cavity] = await Promise.all([mesh("model_mesh", key, m.id), m.hollow ? mesh("hollow_mesh", hollow, m.id) : undefined]);
+    const [a, cavity] = await Promise.all([mesh("model_mesh", key, m), m.hollow ? mesh("hollow_mesh", hollow, m) : undefined]);
     return { ...m, mesh: a, cavity };
   }));
   for (const k of meshes.keys()) if (!used.has(k)) meshes.delete(k);
